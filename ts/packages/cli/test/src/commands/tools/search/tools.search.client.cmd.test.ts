@@ -1,6 +1,7 @@
 import { describe, expect, layer } from '@voila.dev/effect-bun-test';
-import { ConfigProvider, Effect } from 'effect';
+import { ConfigProvider, Effect, FileSystem, Path } from 'effect';
 import { extractErrorDetails } from 'src/effect-errors/logic/errors/extract-error-details';
+import { setupCacheDir } from 'src/effects/setup-cache-dir';
 import { cli, MockConsole, TestLive } from 'test/__utils__';
 import { exitCodeOf } from 'test/__utils__/exit-code';
 import { redirectedTerminalUI } from 'test/__utils__/services/redirected-terminal-ui';
@@ -245,6 +246,136 @@ describe('CLI: composio search over the API client', () => {
           expect(human.stderr()).toContain('composio execute "GMAIL_SEND_EMAIL"');
           expect(human.stderr().includes('composio link ')).toBe(shouldLink);
         })
+    );
+  });
+
+  layer(testLayer)('[Given] a hidden primary tool missing from the catalog', it => {
+    it.effect('[Then] --human --limit 1 renders only the visible tool', () =>
+      Effect.gen(function* () {
+        const stub = searchingOver(() =>
+          Response.json({
+            ...searchResponse,
+            results: [
+              {
+                ...searchResponse.results[0]!,
+                primary_tool_slugs: ['GMAIL_SEND_EMAIL', 'GMAIL_UNAVAILABLE'],
+                related_tool_slugs: [],
+              },
+            ],
+            tool_schemas: {
+              ...searchResponse.tool_schemas,
+              GMAIL_UNAVAILABLE: {
+                toolkit: 'gmail',
+                tool_slug: 'GMAIL_UNAVAILABLE',
+                description: 'Unavailable tool',
+                hasFullSchema: true,
+                input_schema: { type: 'object', properties: {} },
+              },
+            },
+          })
+        );
+        const human = redirectedTerminalUI({ decoratedStderr: true });
+
+        yield* cli(['search', 'send an email', '--human', '--limit', '1']).pipe(
+          Effect.provide([stub.layer, human.layer])
+        );
+
+        const cacheDir = yield* setupCacheDir;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+
+        expect(human.stderr()).toContain('GMAIL_SEND_EMAIL');
+        expect(human.stderr()).toContain('composio execute "GMAIL_SEND_EMAIL"');
+        expect(human.stderr()).not.toContain('GMAIL_UNAVAILABLE');
+        expect(yield* fs.readDirectory(path.join(cacheDir, 'tool_definitions'))).toEqual([
+          'GMAIL_SEND_EMAIL.json',
+        ]);
+      })
+    );
+  });
+
+  layer(testLayer)('[Given] two primary tools and --limit 1 in human mode', it => {
+    it.effect('[Then] --human caches only the visible definition', () =>
+      Effect.gen(function* () {
+        const stub = searchingOver(() =>
+          Response.json({
+            ...searchResponse,
+            results: [
+              {
+                ...searchResponse.results[0]!,
+                primary_tool_slugs: ['GMAIL_SEND_EMAIL', 'GMAIL_CREATE_EMAIL_DRAFT'],
+                related_tool_slugs: [],
+              },
+            ],
+          })
+        );
+        const human = redirectedTerminalUI({ decoratedStderr: true });
+
+        yield* cli(['search', 'send an email', '--human', '--limit', '1']).pipe(
+          Effect.provide([stub.layer, human.layer])
+        );
+
+        const cacheDir = yield* setupCacheDir;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+
+        expect(human.stderr()).toContain('GMAIL_SEND_EMAIL');
+        expect(human.stderr()).not.toContain('GMAIL_CREATE_EMAIL_DRAFT');
+        expect(yield* fs.readDirectory(path.join(cacheDir, 'tool_definitions'))).toEqual([
+          'GMAIL_SEND_EMAIL.json',
+        ]);
+      })
+    );
+  });
+
+  layer(testLayer)('[Given] two primary tools and --limit 1 in JSON mode', it => {
+    it.effect('[Then] --json returns both primary tools and their schema paths', () =>
+      Effect.gen(function* () {
+        const stub = searchingOver(() =>
+          Response.json({
+            ...searchResponse,
+            results: [
+              {
+                ...searchResponse.results[0]!,
+                primary_tool_slugs: ['GMAIL_SEND_EMAIL', 'GMAIL_CREATE_EMAIL_DRAFT'],
+                related_tool_slugs: [],
+              },
+            ],
+          })
+        );
+        const json = redirectedTerminalUI();
+
+        yield* cli(['search', 'send an email', '--json', '--limit', '1']).pipe(
+          Effect.provide([stub.layer, json.layer])
+        );
+
+        const payload = JSON.parse(json.stdout());
+        const cacheDir = yield* setupCacheDir;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cached = yield* fs.readDirectory(path.join(cacheDir, 'tool_definitions'));
+
+        expect(payload.results[0].primary_tool_slugs).toEqual([
+          'GMAIL_SEND_EMAIL',
+          'GMAIL_CREATE_EMAIL_DRAFT',
+        ]);
+        expect(Object.keys(payload.tool_schemas.primary)).toEqual([
+          'GMAIL_SEND_EMAIL',
+          'GMAIL_CREATE_EMAIL_DRAFT',
+        ]);
+        expect(payload.tool_schemas.primary).toEqual({
+          GMAIL_SEND_EMAIL: expect.stringMatching(
+            /^~\/\.composio[\\/]tool_definitions[\\/]GMAIL_SEND_EMAIL\.json$/
+          ),
+          GMAIL_CREATE_EMAIL_DRAFT: expect.stringMatching(
+            /^~\/\.composio[\\/]tool_definitions[\\/]GMAIL_CREATE_EMAIL_DRAFT\.json$/
+          ),
+        });
+        expect([...cached].sort()).toEqual([
+          'GMAIL_CREATE_EMAIL_DRAFT.json',
+          'GMAIL_SEND_EMAIL.json',
+        ]);
+      })
     );
   });
 

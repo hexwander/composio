@@ -43,6 +43,7 @@ const invalidSearchInput = commandInputError('search');
 
 const buildSearchJsonPayload = (params: {
   searchResponse: ToolSearchResponse;
+  primaryToolSlugs?: ReadonlyArray<string>;
   cacheScope: { orgId?: string; consumerUserId?: string };
   projectScope: { orgId: string; projectId: string };
   nextSteps: Array<{ action: string; command: string }>;
@@ -50,7 +51,10 @@ const buildSearchJsonPayload = (params: {
   Effect.gen(function* () {
     const cacheDir = yield* setupCacheDir;
     const primaryToolSlugs = Array.from(
-      new Set(params.searchResponse.results.flatMap(result => result.primary_tool_slugs))
+      new Set(
+        params.primaryToolSlugs ??
+          params.searchResponse.results.flatMap(result => result.primary_tool_slugs)
+      )
     );
     const primaryToolSchemaPaths = Object.fromEntries(
       yield* Effect.forEach(primaryToolSlugs, slug =>
@@ -287,8 +291,16 @@ export const runToolsSearch = (params: ToolsSearchParams) =>
       firstDataArg,
       tree,
     });
+    const primaryToolSlugs = emitHuman
+      ? resultsWithTools.flatMap(({ result, tools }) => {
+          const visibleSlugs = new Set(tools.map(tool => tool.slug));
+
+          return result.primary_tool_slugs.filter(slug => visibleSlugs.has(slug));
+        })
+      : undefined;
     const outputForJq = yield* buildSearchJsonPayload({
       searchResponse,
+      primaryToolSlugs,
       cacheScope: {
         orgId: searchResult.historyScope?.orgId,
         consumerUserId: searchResult.historyScope?.consumerUserId,
